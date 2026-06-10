@@ -1,13 +1,11 @@
-/* SISTEMA — service worker (offline-first del shell) */
-const CACHE = 'sistema-v2';
+/* SISTEMA — service worker
+   Estrategia "network-first": si hay internet, sirve siempre la última
+   versión y la guarda en cache; sin internet, cae al cache (offline).
+   Esto evita quedarse pegado en una versión vieja tras un redeploy. */
+const CACHE = 'sistema-v4';
 const ASSETS = [
-  './',
-  './index.html',
-  './app.js',
-  './manifest.json',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-maskable-512.png'
+  './','./index.html','./app.js','./manifest.json',
+  './icons/icon-192.png','./icons/icon-512.png','./icons/icon-maskable-512.png'
 ];
 
 self.addEventListener('install', e=>{
@@ -21,17 +19,13 @@ self.addEventListener('activate', e=>{
 self.addEventListener('fetch', e=>{
   const req = e.request;
   if(req.method!=='GET') return;
-  // network-first para fuentes de Google, cache-first para el resto
   e.respondWith(
-    caches.match(req).then(cached=>{
-      const net = fetch(req).then(res=>{
-        if(res && res.status===200 && req.url.startsWith(self.location.origin)){
-          const copy = res.clone();
-          caches.open(CACHE).then(c=> c.put(req, copy));
-        }
-        return res;
-      }).catch(()=> cached);
-      return cached || net;
-    })
+    fetch(req).then(res=>{
+      if(res && res.status===200 && req.url.startsWith(self.location.origin)){
+        const copy = res.clone();
+        caches.open(CACHE).then(c=> c.put(req, copy));
+      }
+      return res;
+    }).catch(()=> caches.match(req).then(c=> c || caches.match('./index.html')))
   );
 });

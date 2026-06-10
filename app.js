@@ -28,8 +28,11 @@ function defaults(s){
   s.logs ||= {};                                   // peso por ejercicio
   s.settings ||= {sound:true};
   s.ascend ||= {unlocked:false, stage:0, done:false};
+  if(s.class === undefined) s.class = null;        // clase elegida (nivel 10)
   if(!s.initial) s.initial = {...s.stats};
   ['STR','AGI','VIT','INT'].forEach(k=> s.stats[k]=clamp(s.stats[k],0,100));
+  // si ya pasó el nivel 10 y nunca eligió clase, queda pendiente de elegir
+  s.classPending = (s.level>=10 && !s.class);
   refreshAscend(s);
   return s;
 }
@@ -73,28 +76,73 @@ const SFX = {
 function sfx(n){ if(Sound.on && SFX[n]) try{ SFX[n](); }catch(e){} }
 
 /* =====================================================================
-   1) ESTADÍSTICAS INICIALES  (rango base 8–28; IMC + grasa Deurenberg)
+   1) ESTADÍSTICAS, NIVEL Y RANGO INICIALES
+   La FORMA (qué stat predomina) sale de la fisiología (IMC, grasa
+   Deurenberg, masa magra, descanso, edad). La MAGNITUD (cuán altas, y
+   por tanto el rango) sale de la EXPERIENCIA previa y la FRECUENCIA.
 ===================================================================== */
 function calcStats(p){
   const hM = p.height/100, bmi = p.weight/(hM*hM);
   const sexF = p.sex==='m'?1 : p.sex==='f'?0 : 0.5;
   let bf = clamp(1.20*bmi + 0.23*p.age - 10.8*sexF - 5.4, 5, 50);
   const lean = p.weight*(1-bf/100);
-  const expMult = [0.70,0.85,1.0][p.exp];
-  let STR = lean*expMult*0.22;
-  let VIT = (clamp(100-Math.abs(bmi-22)*6,20,100)*0.6 + clamp(p.sleep/8*100,30,110)*0.4)*0.18;
-  let AGI = clamp(110-Math.abs(bmi-21)*5 - p.age*0.6, 20, 110)*0.16;
-  let INT = (p.days*9 + p.sleep*4 + p.exp*12 + 20)*0.16;
-  return {
-    STR:clamp(round(STR),8,28), AGI:clamp(round(AGI),8,28),
-    VIT:clamp(round(VIT),8,28), INT:clamp(round(INT),8,28),
-    bmi:+bmi.toFixed(1), bf:round(bf), lean:round(lean)
-  };
+  // forma fisiológica
+  const rawSTR = lean*0.72;
+  const rawVIT = clamp(100-Math.abs(bmi-22)*6,20,100)*0.40 + clamp(p.sleep/8*100,30,110)*0.22;
+  const rawAGI = clamp(110-Math.abs(bmi-21)*5 - p.age*0.6, 20, 110)*0.50;
+  const rawINT = 22 + p.sleep*2.2 + ((p.goal==='strength'||p.goal==='recomp')?6:0);
+  // magnitud por experiencia (principiante/intermedio/avanzado) y días/semana
+  const expF = [0.50,1.00,1.50][p.exp];
+  const dayF = 0.85 + (p.days-3)*0.07;
+  const mag  = expF*dayF;
+  const f = (x)=> clamp(round(x*mag), 8, 82);
+  return { STR:f(rawSTR), AGI:f(rawAGI), VIT:f(rawVIT), INT:f(rawINT),
+           bmi:+bmi.toFixed(1), bf:round(bf), lean:round(lean) };
 }
+// nivel inicial según experiencia + frecuencia (tope 9: la clase se elige al llegar a 10)
+function startLevel(p){ return clamp(1 + [0,3,6][p.exp] + (p.days-3), 1, 9); }
+
 const sv = (k)=> Math.min(100, Math.round(S.stats[k]));   // valor mostrado
 function classOf(st){
+  if(S && S.class) return S.class.name;                   // clase elegida
   const e=[['STR','Berserker'],['VIT','Guardián'],['AGI','Asesino'],['INT','Estratega']];
   e.sort((a,b)=> st[b[0]]-st[a[0]]); return e[0][1];
+}
+
+/* =====================================================================
+   CLASES — se eligen al alcanzar el nivel 10.
+   Las opciones dependen del OBJETIVO elegido al inicio. Cada clase da
+   un pequeño impulso inmediato a sus stats foco y un +15% permanente a
+   las ganancias futuras en esos stats.
+===================================================================== */
+const CLASS_GAIN_MULT = 1.15;
+const CLASSES = {
+  muscle: [
+    {id:'coloso',    name:'Coloso de Acero',       focus:['STR','VIT'], desc:'Masa y dureza. Empuje pesado y estructura resistente.'},
+    {id:'berserker', name:'Berserker Sombrío',     focus:['STR','AGI'], desc:'Potencia explosiva: fuerza con velocidad de ejecución.'},
+    {id:'titan',     name:'Titán Rúnico',          focus:['STR','INT'], desc:'Hipertrofia inteligente: volumen guiado por técnica.'}
+  ],
+  fat: [
+    {id:'cazador',   name:'Cazador Ágil',          focus:['AGI','VIT'], desc:'Acondicionamiento: quema y resistencia cardiovascular.'},
+    {id:'asesino',   name:'Asesino de las Sombras',focus:['AGI','INT'], desc:'Definición y movilidad extrema con estrategia.'},
+    {id:'fenix',     name:'Fénix Ardiente',        focus:['VIT','AGI'], desc:'Recomposición: déficit sostenible y energía constante.'}
+  ],
+  strength: [
+    {id:'monarca_f', name:'Monarca de la Fuerza',  focus:['STR'],       desc:'Fuerza máxima: cargas altas, repeticiones bajas.'},
+    {id:'rompe',     name:'Rompecadenas',          focus:['STR','VIT'], desc:'Powerlifter: fuerza con base sólida y recuperación.'},
+    {id:'guerrero',  name:'Guerrero Rúnico',       focus:['STR','INT'], desc:'Fuerza técnica: progresión calculada y precisa.'}
+  ],
+  recomp: [
+    {id:'estratega', name:'Estratega Templado',    focus:['INT','VIT'], desc:'Equilibrio total: recomposición guiada por datos.'},
+    {id:'guardian',  name:'Guardián Equilibrado',  focus:['VIT','STR'], desc:'Base robusta: músculo y salud a la par.'},
+    {id:'tejedor',   name:'Tejedor de Runas',      focus:['INT','AGI'], desc:'Adaptación: flexibilidad metabólica y técnica.'}
+  ]
+};
+function classOptions(){ return CLASSES[S.profile.goal] || CLASSES.muscle; }
+function chooseClass(opt){
+  S.class = {id:opt.id, name:opt.name, focus:opt.focus};
+  opt.focus.forEach(k=> S.stats[k] = clamp(S.stats[k]+3, 0, 100));  // impulso de despertar de clase
+  S.classPending = false; refreshAscend(S); save();
 }
 const RANKS=[{r:'E',min:0},{r:'D',min:120},{r:'C',min:180},{r:'B',min:240},
   {r:'A',min:300},{r:'S',min:360},{r:'★',min:400}];
@@ -187,6 +235,8 @@ function completeQuest(weights){
   // el eslabón más débil mejora un poco (auto-balance, realista)
   const lo = ['STR','AGI','VIT','INT'].reduce((a,b)=> S.stats[a]<S.stats[b]?a:b);
   gains[lo] += 0.18;
+  // pasiva de clase: +15% a las ganancias en los stats foco
+  if(S.class) S.class.focus.forEach(k=> gains[k] *= CLASS_GAIN_MULT);
 
   for(const k in gains) S.stats[k] = clamp(S.stats[k]+gains[k], 0, 100);
 
@@ -205,16 +255,21 @@ function completeQuest(weights){
   S.history.push({d:t, key, xp:xpGain, prs});
 
   // niveles (bonus pequeño a los 2 stats más bajos)
+  const prevLevel = S.level;
   let levels=0, lvGains={STR:0,AGI:0,VIT:0,INT:0};
   while(S.xp >= xpForNext(S.level)){
     S.xp -= xpForNext(S.level); S.level++; levels++;
     const order=['STR','AGI','VIT','INT'].sort((a,b)=>S.stats[a]-S.stats[b]);
     [order[0],order[1]].forEach(k=>{ const g=Math.min(0.4,100-S.stats[k]); S.stats[k]+=g; lvGains[k]+=g; });
   }
+  // ¿alcanzó el nivel 10 y aún no eligió clase?
+  const classUnlocked = (prevLevel<10 && S.level>=10 && !S.class);
+  if(classUnlocked) S.classPending = true;
+
   const justUnlocked = !S.ascend.unlocked && refreshAscend(S);
   refreshAscend(S);
   save();
-  return {gains, xpGain, levels, lvGains, prs, routine:r, justUnlocked};
+  return {gains, xpGain, levels, lvGains, prs, routine:r, justUnlocked, classUnlocked};
 }
 
 /* =====================================================================
@@ -314,9 +369,9 @@ function finishOnboard(){
   S={ profile:p, stats:{STR:st.STR,AGI:st.AGI,VIT:st.VIT,INT:st.INT},
       initial:{STR:st.STR,AGI:st.AGI,VIT:st.VIT,INT:st.INT},
       meta:{bmi:st.bmi,bf:st.bf,lean:st.lean},
-      level:1, xp:0, rotation:0, streak:0, totalWorkouts:0, lastDate:null,
+      level:startLevel(p), xp:0, rotation:0, streak:0, totalWorkouts:0, lastDate:null,
       history:[], logs:{}, settings:{sound:Sound.on}, ascend:{unlocked:false,stage:0,done:false},
-      created:today() };
+      class:null, classPending:false, created:today() };
   save(); runAwaken();
 }
 
@@ -334,6 +389,7 @@ function enterApp(t='estado', reveal=false){
   show('app'); SCR.tabbar.classList.remove('hidden');
   Sound.on = S.settings.sound!==false; syncMute();
   tab=t; renderHead(); renderTabs(); render(reveal);
+  if(S.classPending && !S.class) setTimeout(classOverlay, reveal?1300:500);
 }
 $('#mute').onclick=()=>{ Sound.on=!Sound.on; if(S){ S.settings.sound=Sound.on; save(); } syncMute(); if(Sound.on) sfx('blip'); };
 function syncMute(){ $('#mute').classList.toggle('off', !Sound.on); }
@@ -378,6 +434,16 @@ function viewEstado(reveal){
       <div class="lvl-row"><b>Lv. ${S.level}</b><span>EXP</span></div>
       <div class="bar"><i style="width:${reveal?0:xpPct}%" data-final="${xpPct}"></i></div>
       <div class="xp-meta"><span>${S.xp} / ${need} EXP</span><span>Racha ${S.streak}🔥 · ${S.totalWorkouts} misiones</span></div>
+      <div class="class-line">
+        <span class="cl-k">Clase</span>
+        ${ S.ascend.done
+            ? `<span class="cl-v gold">Monarca de la Trinidad de Hierro</span>`
+            : S.class
+              ? `<span class="cl-v">${S.class.name}</span><span class="cl-tag">+15% ${S.class.focus.join('/')}</span>`
+              : S.classPending
+                ? `<span class="cl-v cyan" id="cl-pick">▶ Elegir clase</span>`
+                : `<span class="cl-v dim">Sin clase · se elige en Lv. 10</span>` }
+      </div>
     </div>
     <div class="panel"><div class="panel-h">Estadísticas <small style="color:var(--dim);letter-spacing:.04em">· máx 100</small></div>
       <div class="stats">${['STR','VIT','AGI','INT'].map(k=>statBar(k,reveal)).join('')}</div></div>
@@ -390,6 +456,7 @@ function viewEstado(reveal){
       </div></div>
     <a href="#" class="small-link" id="reset">↺ Reiniciar Sistema</a>`;
   $('#reset').onclick=e=>{ e.preventDefault(); if(confirm('¿Borrar todo el progreso y volver a despertar?')){ Store.del(KEY); location.reload(); } };
+  const cp=$('#cl-pick'); if(cp) cp.onclick=()=> classOverlay();
   animateBars();
 }
 
@@ -495,10 +562,11 @@ function mealPlan(n){
 /* ---------- METAS ---------- */
 function weeksToMax(){
   const sch=scheduleFor(S.profile.days); let st={...S.stats}, wk=0;
+  const focus = S.class? S.class.focus : [];
   const max=()=>['STR','AGI','VIT','INT'].every(k=>st[k]>=100);
   while(!max() && wk<800){
     for(const key of sch){ const r=ROUTINES[key];
-      for(const k in r.gain) st[k]=Math.min(100, st[k]+gainStep(st[k], r.gain[k]));
+      for(const k in r.gain){ let g=gainStep(st[k], r.gain[k]); if(focus.includes(k)) g*=CLASS_GAIN_MULT; st[k]=Math.min(100, st[k]+g); }
       const lo=["STR","AGI","VIT","INT"].reduce((a,b)=>st[a]<st[b]?a:b); st[lo]=Math.min(100, st[lo]+0.18);
     } wk++;
   } return wk;
@@ -549,7 +617,39 @@ function levelUpOverlay(res){
   lu.innerHTML=`<div class="lu"><div class="k">LEVEL UP</div><div class="big">Lv. ${S.level}</div>
     <div class="gains">${g}</div><div style="margin-top:18px"><button class="btn primary" id="lu-ok" style="padding:11px 26px">Continuar</button></div></div>`;
   $('#lu-ok').onclick=()=>{ sfx('blip'); lu.classList.add('hidden'); renderHead();
+    if(res.classUnlocked || (S.classPending && !S.class)){ return classOverlay(); }
     if(res.justUnlocked){ tab='mision'; } else if(tab==='mision'){ tab='estado'; } renderTabs(); render(); };
+}
+
+/* ---------- SELECCIÓN DE CLASE (nivel 10) ---------- */
+function classOverlay(){
+  sfx('levelup');
+  const lu=$('#levelup'); lu.classList.remove('hidden');
+  const opts=classOptions();
+  const cards=opts.map((o,i)=>`
+    <button class="class-card" data-i="${i}">
+      <div class="cc-name">${o.name}</div>
+      <div class="cc-focus">${o.focus.map(f=>`<span>${STAT_META[f][0]}</span>`).join('')}</div>
+      <div class="cc-desc">${o.desc}</div>
+    </button>`).join('');
+  lu.innerHTML=`<div class="lu class-pick">
+    <div class="k">NIVEL 10 · DESPERTAR DE CLASE</div>
+    <div class="cp-title">Elige tu clase</div>
+    <div class="cp-sub">Según tu objetivo: ${ {muscle:'Ganar músculo',fat:'Perder grasa',strength:'Fuerza',recomp:'Recomposición'}[S.profile.goal] }. Otorga un impulso inmediato y +15% a las ganancias futuras en sus stats.</div>
+    <div class="class-grid">${cards}</div>
+    <div class="cp-foot">Esta elección es permanente.</div>
+  </div>`;
+  lu.querySelectorAll('.class-card').forEach(btn=> btn.onclick=()=>{
+    const opt=opts[+btn.dataset.i];
+    sfx('ascend');
+    chooseClass(opt);
+    const f=document.createElement('div'); f.className='flash'; document.body.appendChild(f); setTimeout(()=>f.remove(),700);
+    lu.innerHTML=`<div class="lu ascend"><div class="k">CLASE DESPERTADA</div>
+      <div class="big" style="font-size:46px">${opt.name}</div>
+      <div class="gains" style="color:var(--green)">+3 ${opt.focus.join('  +3 ')} · pasiva +15% activada</div>
+      <div style="margin-top:20px"><button class="btn primary" id="lu-ok" style="padding:11px 30px">Continuar</button></div></div>`;
+    $('#lu-ok').onclick=()=>{ sfx('confirm'); lu.classList.add('hidden'); renderHead(); tab='estado'; renderTabs(); render(); };
+  });
 }
 function ascendOverlay(){
   sfx('ascend'); renderHead();

@@ -1,6 +1,16 @@
 SISTEMA — PWA estilo Solo Leveling (rutinas PPL como misiones)
 ==============================================================
 
+NOVEDADES v4
+  · Nivel y rango INICIALES según experiencia previa y días/semana
+    (principiante->E, intermedio->D/C, avanzado->C/B; nivel 1 a 9).
+  · Estadísticas iniciales: la "forma" (qué stat predomina) sale de tu
+    fisiologia; la "magnitud" (qué tan altas) de experiencia + frecuencia.
+  · Al llegar al NIVEL 10 eliges CLASE. Las opciones dependen del objetivo
+    elegido al inicio (músculo / grasa / fuerza / recomposición). Cada clase
+    da un impulso inmediato y +15% a las ganancias en sus stats foco.
+  · Service worker "network-first": las actualizaciones se ven al recargar.
+
 NOVEDADES v2
   · Tope de 100 puntos por estadística.
   · Crecimiento realista: ganancias rápidas al inicio y cada vez más
