@@ -69,6 +69,9 @@ const SFX = {
   complete:()=>{ [440,554,659,880].forEach((f,i)=>note(f,i*0.07,0.18,'sine',0.16)); },
   pr:     ()=>{ note(1175,0,0.10,'triangle',0.18); note(1568,0.08,0.18,'triangle',0.16); },
   levelup:()=>{ [523,659,784,1047].forEach((f,i)=>note(f,i*0.075,0.22,'sine',0.17)); note(1568,0.34,0.4,'sine',0.12); },
+  rankup: ()=>{ [392,523,659].forEach(f=>note(f,0,0.9,'sawtooth',0.06));
+               [659,880,1047,1319].forEach((f,i)=>note(f,0.12+i*0.10,0.5,'triangle',0.16));
+               note(1760,0.62,0.7,'sine',0.13); },
   ascend: ()=>{ [261,329,392].forEach(f=>note(f,0,1.3,'sawtooth',0.07));
                [523,659,784,1047].forEach((f,i)=>note(f,0.25+i*0.12,0.6,'sine',0.16));
                note(1568,0.95,1.0,'sine',0.12); }
@@ -211,6 +214,7 @@ function refreshAscend(s){
 /* completar misión diaria normal (con pesos registrados) */
 function completeQuest(weights){
   const key = currentRoutineKey(), r = ROUTINES[key];
+  const prevRank = rankOf();
 
   // registrar pesos y detectar récords
   let prs = 0;
@@ -268,8 +272,12 @@ function completeQuest(weights){
 
   const justUnlocked = !S.ascend.unlocked && refreshAscend(S);
   refreshAscend(S);
+  // ¿subió de rango?
+  const newRank = rankOf();
+  const RO = ['E','D','C','B','A','S','★','♔'];
+  const rankUp = (RO.indexOf(newRank) > RO.indexOf(prevRank)) ? {from:prevRank, to:newRank} : null;
   save();
-  return {gains, xpGain, levels, lvGains, prs, routine:r, justUnlocked, classUnlocked};
+  return {gains, xpGain, levels, lvGains, prs, routine:r, justUnlocked, classUnlocked, rankUp};
 }
 
 /* =====================================================================
@@ -487,8 +495,8 @@ function viewMision(){
         Anota el peso de tu serie principal. Si superas tu récord, el Sistema premia la sobrecarga progresiva. Marca cada ejercicio al terminar.</p>
     </div>
     <div class="panel"><div class="panel-h">Rotación de la semana</div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        ${sch.map((d,i)=>`<span style="flex:1;min-width:40px;text-align:center;padding:9px 4px;border:1px solid ${i===pos?'var(--cyan)':'var(--line-soft)'};border-radius:5px;font-family:Orbitron;font-size:11px;letter-spacing:.1em;color:${i===pos?'#fff':'var(--dim)'}">${d.slice(0,4).toUpperCase()}</span>`).join('')}
+      <div class="rot-row">
+        ${sch.map((d,i)=>`<span class="rot-chip${i===pos?' on':''}">${d.slice(0,4).toUpperCase()}</span>`).join('')}
       </div></div>`;
   document.querySelectorAll('.ex').forEach(li=> li.onclick=(ev)=>{ if(ev.target.tagName==='INPUT') return; li.classList.toggle('done'); sfx('blip'); });
   const fin=$('#finish');
@@ -597,33 +605,57 @@ function viewMetas(){
     <div class="panel"><div class="panel-h">Tus récords de peso</div>${lifts}</div>`;
 }
 
-/* ---------- RECOMPENSAS ---------- */
+/* ---------- RECOMPENSAS (secuencia: level up → clase → rango) ---------- */
 function showRewards(res){
   if(res.prs>0) sfx('pr'); else sfx('complete');
   const gtxt=Object.entries(res.gains).filter(([,v])=>v>=0.05).map(([k,v])=>`+${v.toFixed(1)} ${k}`).join('  ');
   const prTxt=res.prs>0?` · 🏆 ${res.prs} récord${res.prs>1?'s':''}`:'';
   toast('MISIÓN COMPLETADA', `+${res.xpGain} EXP · ${gtxt}${prTxt}`);
-  if(res.levels>0){ setTimeout(()=>{ sfx('levelup'); levelUpOverlay(res); }, 520); }
-  else { if(res.justUnlocked){ setTimeout(()=>{ tab='mision'; renderTabs(); render(); toast('QUEST DE ASCENSO','La Trinidad de Hierro te espera ⚔'); },700); }
-         else { if(tab==='mision'){ tab='estado'; renderTabs(); } render(); } }
+
+  const steps=[];
+  if(res.levels>0) steps.push(done=>{ sfx('levelup'); levelUpOverlay(res, done); });
+  if(res.classUnlocked || (S.classPending && !S.class)) steps.push(done=> classOverlay(done));
+  if(res.rankUp) steps.push(done=> rankUpOverlay(res.rankUp, done));
+
+  const finalize=()=>{
+    renderHead();
+    if(res.justUnlocked){ tab='mision'; renderTabs(); render(); toast('QUEST DE ASCENSO','La Trinidad de Hierro te espera ⚔'); }
+    else { if(tab==='mision'){ tab='estado'; renderTabs(); } render(); }
+  };
+  if(!steps.length){ finalize(); return; }
+  let i=0; const run=()=>{ if(i>=steps.length) return finalize(); steps[i++](run); };
+  setTimeout(run, 520);
 }
 function toast(tt,ts){ const el=$('#toast');
   el.innerHTML=`<div class="toast-card"><span class="ic">▲</span><div><div class="tt">${tt}</div><div class="ts">${ts}</div></div></div>`;
   setTimeout(()=> el.innerHTML='',3400);
 }
-function levelUpOverlay(res){
+function levelUpOverlay(res, next){
   const lu=$('#levelup'); lu.classList.remove('hidden');
   const g=Object.entries(res.lvGains).filter(([,v])=>v>0).map(([k,v])=>`+${v.toFixed(1)} ${k}`).join('  ')||'Refuerzo del Sistema';
   lu.innerHTML=`<div class="lu"><div class="k">LEVEL UP</div><div class="big">Lv. ${S.level}</div>
     <div class="gains">${g}</div><div style="margin-top:18px"><button class="btn primary" id="lu-ok" style="padding:11px 26px">Continuar</button></div></div>`;
-  $('#lu-ok').onclick=()=>{ sfx('blip'); lu.classList.add('hidden'); renderHead();
-    if(res.classUnlocked || (S.classPending && !S.class)){ return classOverlay(); }
-    if(res.justUnlocked){ tab='mision'; } else if(tab==='mision'){ tab='estado'; } renderTabs(); render(); };
+  $('#lu-ok').onclick=()=>{ sfx('blip'); lu.classList.add('hidden'); renderHead(); next? next() : ((tab==='mision'?tab='estado':0), renderTabs(), render()); };
+}
+
+/* ---------- ASCENSO DE RANGO ---------- */
+function rankUpOverlay(ru, next){
+  sfx('rankup'); renderHead();
+  const lu=$('#levelup'); lu.classList.remove('hidden');
+  const f=document.createElement('div'); f.className='flash'; document.body.appendChild(f); setTimeout(()=>f.remove(),700);
+  lu.innerHTML=`<div class="lu rankup">
+    <div class="k">RANGO ASCENDIDO</div>
+    <div class="rank-jump"><span class="rj-from">${ru.from}</span><span class="rj-arrow">▶</span><span class="rj-to">${ru.to}</span></div>
+    <div class="gains">Has ascendido al <b style="color:#fff">Rango ${ru.to}</b></div>
+    <div style="margin-top:20px"><button class="btn primary" id="lu-ok" style="padding:11px 30px">Continuar</button></div></div>`;
+  $('#lu-ok').onclick=()=>{ sfx('blip'); lu.classList.add('hidden');
+    const chip=$('#hd-rank'); chip.classList.add('rankup-pulse'); setTimeout(()=>chip.classList.remove('rankup-pulse'),1400);
+    next? next() : ((tab==='mision'?tab='estado':0), renderTabs(), render()); };
 }
 
 /* ---------- SELECCIÓN DE CLASE (nivel 10) ---------- */
-function classOverlay(){
-  sfx('levelup');
+function classOverlay(next){
+  sfx('confirm');
   const lu=$('#levelup'); lu.classList.remove('hidden');
   const opts=classOptions();
   const cards=opts.map((o,i)=>`
@@ -641,14 +673,13 @@ function classOverlay(){
   </div>`;
   lu.querySelectorAll('.class-card').forEach(btn=> btn.onclick=()=>{
     const opt=opts[+btn.dataset.i];
-    sfx('ascend');
-    chooseClass(opt);
+    sfx('ascend'); chooseClass(opt);
     const f=document.createElement('div'); f.className='flash'; document.body.appendChild(f); setTimeout(()=>f.remove(),700);
     lu.innerHTML=`<div class="lu ascend"><div class="k">CLASE DESPERTADA</div>
-      <div class="big" style="font-size:46px">${opt.name}</div>
+      <div class="big cls-name">${opt.name}</div>
       <div class="gains" style="color:var(--green)">+3 ${opt.focus.join('  +3 ')} · pasiva +15% activada</div>
       <div style="margin-top:20px"><button class="btn primary" id="lu-ok" style="padding:11px 30px">Continuar</button></div></div>`;
-    $('#lu-ok').onclick=()=>{ sfx('confirm'); lu.classList.add('hidden'); renderHead(); tab='estado'; renderTabs(); render(); };
+    $('#lu-ok').onclick=()=>{ sfx('confirm'); lu.classList.add('hidden'); renderHead(); next? next() : (tab='estado', renderTabs(), render()); };
   });
 }
 function ascendOverlay(){

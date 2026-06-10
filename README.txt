@@ -1,6 +1,13 @@
 SISTEMA — PWA estilo Solo Leveling (rutinas PPL como misiones)
 ==============================================================
 
+NOVEDADES v6
+  · Animacion y notificacion al SUBIR DE RANGO (E->D->C...), con sonido,
+    destello y pulso en el distintivo de rango.
+  · Arreglos de maquetacion en celular: el aviso de clase elegida ya no se
+    desborda ni permite scroll horizontal, y las etiquetas PUSH/PULL/LEGS de
+    "Rotacion de la semana" ya caben dentro de su marco con cualquier fuente.
+
 NOVEDADES v4
   · Nivel y rango INICIALES según experiencia previa y días/semana
     (principiante->E, intermedio->D/C, avanzado->C/B; nivel 1 a 9).
