@@ -38,3 +38,27 @@ NOTAS
   · Sobre el +500% / llegar a 100: es la meta-techo (ascenso a Monarca) y
     por eso toma de ~1 a 2 años de constancia. Es la realidad de acercarse
     al potencial físico: progresión segura, no levantar cargas imposibles.
+
+----------------------------------------------------------------
+HOSTEAR EN RAILWAY
+----------------------------------------------------------------
+Se incluyen server.js y package.json: un servidor Node sin dependencias
+que escucha en el puerto que Railway asigna ($PORT). Railway lo detecta
+y corre "npm start" automáticamente.
+
+VÍA GITHUB (recomendada)
+  1) Sube el CONTENIDO de esta carpeta a un repo de GitHub (que index.html,
+     app.js, server.js, package.json e icons/ queden en la raíz del repo).
+  2) En railway.com/new > "Deploy from GitHub repo" > elige el repo.
+  3) Railway instala Node y ejecuta "npm start".
+  4) Service > Settings > Networking > "Generate Domain".
+     Listo: tu app queda en https://algo.up.railway.app
+
+VÍA CLI (sin GitHub)
+  1) npm i -g @railway/cli
+  2) railway login
+  3) Dentro de esta carpeta:  railway init   y luego  railway up
+  4) railway domain   (genera el dominio público)
+
+Cada push al repo redepliega solo. El progreso de cada usuario se guarda
+en su propio dispositivo (localStorage).

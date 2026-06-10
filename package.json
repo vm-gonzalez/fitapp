@@ -1,0 +1,12 @@
+{
+  "name": "sistema-pwa",
+  "version": "2.0.0",
+  "private": true,
+  "description": "SISTEMA — PWA estilo Solo Leveling (rutinas PPL como misiones)",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
