@@ -1,6 +1,19 @@
 SISTEMA — PWA estilo Solo Leveling (rutinas PPL como misiones)
 ==============================================================
 
+NOVEDADES v8
+  · SIDE QUESTS opcionales: "Dormir 8 horas" (+VIT/+INT) y "Practicaste
+    un deporte" (+STR/+AGI). Dan menos EXP y stats que la misión principal.
+  · COOLDOWN en todas las misiones (principal y side) con cuenta regresiva,
+    para no farmear infinitas misiones en un día.
+  · Editor de perfil: modifica peso, altura, grasa est., masa magra y días/
+    semana; el IMC se recalcula solo. Actualiza nutrición y rotación.
+  · Advertencia visible: el % de grasa es estimado; para el real, profesional.
+  · RUTINAS distintas por objetivo (músculo/grasa/fuerza/recomposición), con
+    tiempo de descanso entre series según el objetivo.
+  · Nutrición más específica por objetivo (kcal, macros y comidas).
+  · Opción de sexo "Otro" eliminada (solo Hombre/Mujer).
+
 NOVEDADES v7
   · Al ascender a "Monarca de la Trinidad de Hierro", el limite de
     estadisticas sube de 100 a 200 (barras, metas y crecimiento se

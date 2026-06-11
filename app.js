@@ -29,6 +29,7 @@ function defaults(s){
   s.settings ||= {sound:true};
   s.ascend ||= {unlocked:false, stage:0, done:false};
   if(s.class === undefined) s.class = null;        // clase elegida (nivel 10)
+  s.cooldowns ||= {};                              // cooldowns de misiones
   if(!s.initial) s.initial = {...s.stats};
   const cap = (s.ascend && s.ascend.done) ? 200 : 100;
   ['STR','AGI','VIT','INT'].forEach(k=> s.stats[k]=clamp(s.stats[k],0,cap));
@@ -87,7 +88,7 @@ function sfx(n){ if(Sound.on && SFX[n]) try{ SFX[n](); }catch(e){} }
 ===================================================================== */
 function calcStats(p){
   const hM = p.height/100, bmi = p.weight/(hM*hM);
-  const sexF = p.sex==='m'?1 : p.sex==='f'?0 : 0.5;
+  const sexF = p.sex==='f'?0:1;
   let bf = clamp(1.20*bmi + 0.23*p.age - 10.8*sexF - 5.4, 5, 50);
   const lean = p.weight*(1-bf/100);
   // forma fisiológica
@@ -164,35 +165,71 @@ function rankOf(){
 }
 
 /* =====================================================================
-   2) NUTRICIÓN
+   2) NUTRICIÓN — específica por objetivo (kcal, macros y reparto)
 ===================================================================== */
+const GOAL_NUTRI = {
+  muscle:  {adj:1.12, prot:2.0, fat:0.9,  label:'Ganar músculo', tag:'Superávit calórico',
+            note:'Superávit moderado para construir músculo minimizando grasa. Carbohidratos altos para entrenar fuerte.'},
+  fat:     {adj:0.80, prot:2.3, fat:0.8,  label:'Perder grasa',  tag:'Déficit calórico',
+            note:'Déficit con proteína alta para conservar músculo mientras pierdes grasa. Prioriza saciedad y volumen vegetal.'},
+  strength:{adj:1.06, prot:1.9, fat:1.0,  label:'Fuerza',        tag:'Ligero superávit',
+            note:'Energía suficiente para mover cargas altas. Carbohidratos en torno al entrenamiento para potencia.'},
+  recomp:  {adj:1.00, prot:2.2, fat:0.9,  label:'Recomposición', tag:'Mantenimiento',
+            note:'Calorías de mantenimiento con proteína alta: ganar músculo y perder grasa a la vez, de forma lenta y constante.'}
+};
 function calcNutrition(p){
-  let bmr = 10*p.weight + 6.25*p.height - 5*p.age + (p.sex==='m'?5 : p.sex==='f'?-161 : -78);
+  const bmr = 10*p.weight + 6.25*p.height - 5*p.age + (p.sex==='f'?-161:5);
   const act = p.days<=3?1.45 : p.days===4?1.55 : p.days===5?1.65 : 1.725;
-  const tdee = bmr*act, adj = {muscle:1.10,fat:0.82,strength:1.05,recomp:1.0}[p.goal];
-  const kcal = round(tdee*adj/10)*10;
-  const protein = round(p.weight*2.0), fat = round(p.weight*0.9);
+  const tdee = bmr*act;
+  const g = GOAL_NUTRI[p.goal] || GOAL_NUTRI.muscle;
+  const kcal = round(tdee*g.adj/10)*10;
+  const protein = round(p.weight*g.prot);
+  const fat = round(p.weight*g.fat);
   const carbs = clamp(round((kcal - protein*4 - fat*9)/4),0,9999);
-  return {bmr:round(bmr), tdee:round(tdee), kcal, protein, fat, carbs};
+  const delta = kcal - round(tdee);
+  return {bmr:round(bmr), tdee:round(tdee), kcal, protein, fat, carbs,
+          tag:g.tag, label:g.label, note:g.note, delta,
+          protPerKg:g.prot, fatPerKg:g.fat};
 }
 
 /* =====================================================================
-   3) PLAN PPL  (gain = peso de importancia por stat: 1.0 primario … 0.4)
+   3) RUTINAS — variedad por OBJETIVO. Cada ejercicio: [nombre, series×reps,
+   descanso entre series]. La distribución de stats por día (gain) es fija;
+   lo que cambia por objetivo son ejercicios, rangos de reps y descansos.
 ===================================================================== */
-const ROUTINES = {
-  Push:{ name:'PUSH — Empuje', focus:'Pecho · Hombro · Tríceps', gain:{STR:1.0,VIT:0.5,INT:0.4},
-    ex:[ ['Press de banca','4 × 6-10'],['Press militar','3 × 8-12'],
-         ['Press inclinado mancuerna','3 × 8-12'],['Elevaciones laterales','3 × 12-15'],
-         ['Fondos / Extensión tríceps','3 × 10-12'] ] },
-  Pull:{ name:'PULL — Tracción', focus:'Espalda · Bíceps', gain:{STR:0.8,AGI:0.6,INT:0.4},
-    ex:[ ['Dominadas / Jalón al pecho','4 × 6-10'],['Remo con barra','4 × 8-12'],
-         ['Remo con mancuerna','3 × 10-12'],['Face pull','3 × 15'],
-         ['Curl de bíceps','3 × 10-12'] ] },
-  Legs:{ name:'LEGS — Piernas', focus:'Cuádriceps · Femoral · Glúteo', gain:{VIT:0.9,STR:0.8,AGI:0.5},
-    ex:[ ['Sentadilla','4 × 6-10'],['Peso muerto rumano','3 × 8-12'],
-         ['Prensa / Zancadas','3 × 10-12'],['Curl femoral','3 × 12'],
-         ['Elevación de gemelos','4 × 15'] ] }
+const DAY_GAIN = { Push:{STR:1.0,VIT:0.5,INT:0.4}, Pull:{STR:0.8,AGI:0.6,INT:0.4}, Legs:{VIT:0.9,STR:0.8,AGI:0.5} };
+const DAY_META = {
+  Push:{name:'PUSH — Empuje',   focus:'Pecho · Hombro · Tríceps'},
+  Pull:{name:'PULL — Tracción', focus:'Espalda · Bíceps'},
+  Legs:{name:'LEGS — Piernas',  focus:'Cuádriceps · Femoral · Glúteo'}
 };
+const ROUTINES_BY_GOAL = {
+  muscle: {
+    Push:[['Press de banca','4 × 8-12','90 s'],['Press inclinado mancuerna','3 × 10-12','75 s'],['Press militar','3 × 8-12','90 s'],['Elevaciones laterales','4 × 12-15','45 s'],['Extensión de tríceps en polea','3 × 12-15','45 s']],
+    Pull:[['Dominadas / Jalón al pecho','4 × 8-12','90 s'],['Remo con barra','4 × 8-12','90 s'],['Remo en polea','3 × 10-12','75 s'],['Face pull','3 × 15-20','45 s'],['Curl de bíceps','4 × 10-12','45 s']],
+    Legs:[['Sentadilla','4 × 8-12','2 min'],['Prensa','3 × 10-15','90 s'],['Peso muerto rumano','3 × 10-12','90 s'],['Curl femoral','3 × 12-15','45 s'],['Elevación de gemelos','4 × 15-20','45 s']]
+  },
+  fat: {
+    Push:[['Press inclinado mancuerna','4 × 12-15','45 s'],['Press militar','3 × 12-15','45 s'],['Fondos','3 × máx','45 s'],['Elevaciones laterales','3 × 15-20','30 s'],['Tríceps en polea','3 × 15-20','30 s']],
+    Pull:[['Jalón al pecho','4 × 12-15','45 s'],['Remo en polea','4 × 12-15','45 s'],['Remo con mancuerna','3 × 12-15','45 s'],['Face pull','3 × 20','30 s'],['Curl de bíceps','3 × 15','30 s']],
+    Legs:[['Sentadilla','4 × 12-15','60 s'],['Zancadas caminando','3 × 12/pierna','45 s'],['Peso muerto rumano','3 × 12-15','45 s'],['Curl femoral','3 × 15','30 s'],['Gemelos + abdominales','4 × 20','30 s']]
+  },
+  strength: {
+    Push:[['Press de banca','5 × 3-5','3-5 min'],['Press militar de pie','4 × 4-6','3 min'],['Press inclinado','3 × 6-8','2-3 min'],['Fondos lastrados','3 × 6-8','2 min'],['Press cerrado','3 × 8','90 s']],
+    Pull:[['Peso muerto','4 × 3-5','3-5 min'],['Dominadas lastradas','4 × 4-6','3 min'],['Remo con barra pesado','4 × 5-6','2-3 min'],['Remo Pendlay','3 × 6','2 min'],['Curl con barra','3 × 6-8','90 s']],
+    Legs:[['Sentadilla','5 × 3-5','3-5 min'],['Peso muerto rumano','4 × 5-6','3 min'],['Prensa pesada','3 × 6-8','2-3 min'],['Zancadas con barra','3 × 6/pierna','2 min'],['Gemelos de pie','4 × 8-10','90 s']]
+  },
+  recomp: {
+    Push:[['Press de banca','4 × 6-10','2 min'],['Press militar','3 × 8-10','90 s'],['Press inclinado mancuerna','3 × 10-12','90 s'],['Elevaciones laterales','3 × 12-15','60 s'],['Tríceps en polea','3 × 10-12','60 s']],
+    Pull:[['Dominadas / Jalón al pecho','4 × 6-10','2 min'],['Remo con barra','4 × 8-10','90 s'],['Remo con mancuerna','3 × 10-12','90 s'],['Face pull','3 × 15','45 s'],['Curl de bíceps','3 × 10-12','60 s']],
+    Legs:[['Sentadilla','4 × 6-10','2 min'],['Peso muerto rumano','3 × 8-10','2 min'],['Prensa','3 × 10-12','90 s'],['Curl femoral','3 × 12','60 s'],['Elevación de gemelos','4 × 12-15','45 s']]
+  }
+};
+function routineFor(key){
+  const goal = (S.profile && S.profile.goal) || 'muscle';
+  const ex = (ROUTINES_BY_GOAL[goal] || ROUTINES_BY_GOAL.muscle)[key];
+  return { key, name:DAY_META[key].name, focus:DAY_META[key].focus, gain:DAY_GAIN[key], ex };
+}
 function scheduleFor(days){
   const m={3:['Push','Pull','Legs'],4:['Push','Pull','Legs','Push'],
     5:['Push','Pull','Legs','Push','Pull'],6:['Push','Pull','Legs','Push','Pull','Legs']};
@@ -200,6 +237,27 @@ function scheduleFor(days){
 }
 function currentRoutineKey(){
   const sch=scheduleFor(S.profile.days); return sch[S.rotation%sch.length];
+}
+
+/* ---------- SIDE QUESTS (recompensa menor, con su propio cooldown) ---------- */
+const SIDE_QUESTS = [
+  {id:'sleep', icon:'☾', name:'Dormir 8 horas', focus:'Recuperación profunda',
+   gain:{VIT:0.45,INT:0.30}, xp:45,
+   desc:'Descansa al menos 8 horas. La recuperación es donde se construye el guerrero.'},
+  {id:'sport', icon:'⚐', name:'Practicaste un deporte', focus:'Escalada · fútbol · natación…',
+   gain:{STR:0.30,AGI:0.45}, xp:50,
+   desc:'Cualquier deporte fuera del gym suma: escalada, fútbol, natación, baloncesto, ciclismo…'}
+];
+
+/* ---------- COOLDOWNS (evitan farmear infinitas misiones en un día) ---------- */
+const COOLDOWN_H = { main:16, sleep:20, sport:12 };   // horas
+const cdUntil = (id)=> (S.cooldowns && S.cooldowns[id]) || 0;
+const onCooldown = (id)=> Date.now() < cdUntil(id);
+function setCooldown(id){ S.cooldowns = S.cooldowns || {}; S.cooldowns[id] = Date.now() + (COOLDOWN_H[id]||12)*3600*1000; }
+function fmtRemain(ms){
+  if(ms<=0) return '';
+  const h=Math.floor(ms/3600000), m=Math.floor((ms%3600000)/60000);
+  return h>0? `${h}h ${m}m` : `${m}m`;
 }
 
 /* =====================================================================
@@ -221,7 +279,7 @@ function refreshAscend(s){
 
 /* completar misión diaria normal (con pesos registrados) */
 function completeQuest(weights){
-  const key = currentRoutineKey(), r = ROUTINES[key];
+  const key = currentRoutineKey(), r = routineFor(key);
   const prevRank = rankOf();
 
   // registrar pesos y detectar récords
@@ -266,6 +324,7 @@ function completeQuest(weights){
   }
   S.totalWorkouts++; S.rotation++;
   S.history.push({d:t, key, xp:xpGain, prs});
+  setCooldown('main');
 
   // niveles (bonus pequeño a los 2 stats más bajos)
   const prevLevel = S.level;
@@ -289,9 +348,35 @@ function completeQuest(weights){
   return {gains, xpGain, levels, lvGains, prs, routine:r, justUnlocked, classUnlocked, rankUp};
 }
 
-/* =====================================================================
-   ASCENSO — Monarca de la Trinidad de Hierro
-===================================================================== */
+/* completar una SIDE QUEST (recompensa menor + su cooldown) */
+function completeSide(id){
+  const q = SIDE_QUESTS.find(s=>s.id===id);
+  const prevRank = rankOf(), CAP = statCap();
+  const gains = {STR:0,AGI:0,VIT:0,INT:0};
+  for(const k in q.gain) gains[k] += gainStep(S.stats[k], q.gain[k]);
+  if(S.class) S.class.focus.forEach(k=>{ if(gains[k]) gains[k]*=CLASS_GAIN_MULT; });
+  for(const k in gains) S.stats[k] = clamp(S.stats[k]+gains[k], 0, CAP);
+
+  const xpGain = q.xp; S.xp += xpGain;
+  setCooldown(id);
+  S.history.push({d:today(), side:id, xp:xpGain});
+
+  const prevLevel = S.level;
+  let levels=0, lvGains={STR:0,AGI:0,VIT:0,INT:0};
+  while(S.xp >= xpForNext(S.level)){
+    S.xp -= xpForNext(S.level); S.level++; levels++;
+    const order=['STR','AGI','VIT','INT'].sort((a,b)=>S.stats[a]-S.stats[b]);
+    [order[0],order[1]].forEach(k=>{ const g=Math.min(0.4,CAP-S.stats[k]); S.stats[k]+=g; lvGains[k]+=g; });
+  }
+  const classUnlocked = (prevLevel<10 && S.level>=10 && !S.class);
+  if(classUnlocked) S.classPending = true;
+  const justUnlocked = !S.ascend.unlocked && refreshAscend(S);
+  refreshAscend(S);
+  const newRank = rankOf(), RO = ['E','D','C','B','A','S','★','♔'];
+  const rankUp = (RO.indexOf(newRank) > RO.indexOf(prevRank)) ? {from:prevRank, to:newRank} : null;
+  save();
+  return {gains, xpGain, levels, lvGains, prs:0, justUnlocked, classUnlocked, rankUp, side:q};
+}
 const ASCENSION = {
   title:'Monarca de la Trinidad de Hierro',
   creed:'«Empujar, tirar, resistir… el ciclo infinito que da forma al guerrero perfecto.»',
@@ -335,7 +420,7 @@ $('#boot-no').onclick = ()=>{
 /* ---------- ONBOARDING ---------- */
 const STEPS=[
   {k:'name',q:'Identifícate',type:'text',label:'Nombre del Jugador',ph:'Tu nombre'},
-  {k:'sex',q:'Registro biológico',type:'seg',label:'Sexo',opts:[['m','Hombre'],['f','Mujer'],['o','Otro']]},
+  {k:'sex',q:'Registro biológico',type:'seg',label:'Sexo',opts:[['m','Hombre'],['f','Mujer']]},
   {k:'age',q:'Edad',type:'num',label:'Años',ph:'25',min:14,max:90},
   {k:'height',q:'Altura',type:'num',label:'Centímetros',ph:'175',min:120,max:230},
   {k:'weight',q:'Peso actual',type:'num',label:'Kilogramos',ph:'70',min:35,max:250},
@@ -379,7 +464,7 @@ $('#ob-next').onclick=()=>{
 };
 function flash(el){ el.animate([{filter:'none'},{filter:'drop-shadow(0 0 8px #ff4d6d)'},{filter:'none'}],{duration:400}); }
 function finishOnboard(){
-  const p={ name:(draft.name||'Jugador').slice(0,18), sex:draft.sex||'o', age:+draft.age,
+  const p={ name:(draft.name||'Jugador').slice(0,18), sex:draft.sex||'m', age:+draft.age,
     height:+draft.height, weight:+draft.weight, exp:+draft.exp||0, days:+draft.days||3,
     sleep:+draft.sleep||7, goal:draft.goal||'muscle' };
   const st=calcStats(p);
@@ -388,7 +473,7 @@ function finishOnboard(){
       initial:{STR:st.STR,AGI:st.AGI,VIT:st.VIT,INT:st.INT},
       meta:{bmi:st.bmi,bf:st.bf,lean:st.lean},
       level:lvl, xp:0, rotation:0, streak:0, totalWorkouts:0, lastDate:null,
-      history:[], logs:{}, settings:{sound:Sound.on}, ascend:{unlocked:false,stage:0,done:false},
+      history:[], logs:{}, cooldowns:{}, settings:{sound:Sound.on}, ascend:{unlocked:false,stage:0,done:false},
       class:null, classPending:(lvl>=10), created:today() };
   save(); runAwaken();
 }
@@ -466,28 +551,76 @@ function viewEstado(reveal){
     </div>
     <div class="panel"><div class="panel-h">Estadísticas <small style="color:var(--dim);letter-spacing:.04em">· máx ${statCap()}</small></div>
       <div class="stats">${['STR','VIT','AGI','INT'].map(k=>statBar(k,reveal)).join('')}</div></div>
-    <div class="panel"><div class="panel-h">Lectura física</div>
+    <div class="panel"><div class="panel-h">Lectura física <span class="edit-link" id="edit-body">✎ Editar</span></div>
       <div class="kpi-row">
         <div class="kpi"><div class="n">${S.meta.bmi}</div><div class="l">IMC</div></div>
+        <div class="kpi"><div class="n">${S.profile.weight} kg</div><div class="l">Peso</div></div>
         <div class="kpi"><div class="n">${S.meta.bf}%</div><div class="l">Grasa est.</div></div>
         <div class="kpi"><div class="n">${S.meta.lean} kg</div><div class="l">Masa magra</div></div>
+        <div class="kpi"><div class="n">${S.profile.height} cm</div><div class="l">Altura</div></div>
         <div class="kpi"><div class="n">${S.profile.days}×</div><div class="l">Días / semana</div></div>
-      </div></div>
+      </div>
+      <p class="sys-text dim" style="text-align:left;font-size:12px;margin-top:10px">
+        ⚠ El <b>% de grasa es estimado</b> a partir de tu IMC, edad y sexo (fórmula de Deurenberg), no medido. Para conocer tu porcentaje real, acude a un profesional (DEXA, bioimpedancia o pliegues).</p>
+    </div>
     <a href="#" class="small-link" id="reset">↺ Reiniciar Sistema</a>`;
   $('#reset').onclick=e=>{ e.preventDefault(); if(confirm('¿Borrar todo el progreso y volver a despertar?')){ Store.del(KEY); location.reload(); } };
   const cp=$('#cl-pick'); if(cp) cp.onclick=()=> classOverlay();
+  const eb=$('#edit-body'); if(eb) eb.onclick=()=> bodyEditor();
   animateBars();
+}
+
+/* ---------- EDITOR DE PERFIL (peso, altura, días, grasa, masa magra) ---------- */
+function bodyEditor(){
+  const lu=$('#levelup'); lu.classList.remove('hidden');
+  const p=S.profile, m=S.meta;
+  lu.innerHTML=`<div class="lu editor">
+    <div class="k">AJUSTES DEL JUGADOR</div>
+    <div class="cp-title" style="font-size:22px">Lectura física</div>
+    <div class="ed-grid">
+      <div class="field"><label>Peso (kg)</label><input class="input" id="ed-w" type="number" inputmode="decimal" value="${p.weight}"></div>
+      <div class="field"><label>Altura (cm)</label><input class="input" id="ed-h" type="number" inputmode="numeric" value="${p.height}"></div>
+      <div class="field"><label>Grasa est. (%)</label><input class="input" id="ed-bf" type="number" inputmode="decimal" value="${m.bf}"></div>
+      <div class="field"><label>Masa magra (kg)</label><input class="input" id="ed-lm" type="number" inputmode="decimal" value="${m.lean}"></div>
+    </div>
+    <div class="field"><label>IMC (se recalcula solo)</label>
+      <div class="ed-bmi" id="ed-bmi">${m.bmi}</div></div>
+    <div class="field"><label>Días de entreno / semana</label>
+      <div class="seg" id="ed-days">${[3,4,5,6].map(d=>`<button data-d="${d}" class="${p.days===d?'on':''}">${d}</button>`).join('')}</div></div>
+    <p class="sys-text dim" style="text-align:left;font-size:12px;margin:2px 0 0">
+      ⚠ La grasa es una estimación; para tu % real consulta a un profesional. Editar esto actualiza tu lectura física, nutrición y rotación, pero no cambia las estadísticas ya ganadas.</p>
+    <div class="btn-row"><button class="btn ghost" id="ed-cancel">Cancelar</button><button class="btn primary" id="ed-save">Guardar</button></div>
+  </div>`;
+  const W=$('#ed-w'),H=$('#ed-h'),BF=$('#ed-bf'),LM=$('#ed-lm'),BMI=$('#ed-bmi');
+  let days=p.days;
+  const recalcBmi=()=>{ const w=+W.value,h=+H.value/100; if(w>0&&h>0) BMI.textContent=(w/(h*h)).toFixed(1); };
+  // peso/altura → recalcular IMC; peso o grasa → recalcular magra
+  W.oninput=()=>{ recalcBmi(); const w=+W.value,bf=+BF.value; if(w>0&&bf>=0) LM.value=(w*(1-bf/100)).toFixed(1); };
+  H.oninput=recalcBmi;
+  BF.oninput=()=>{ const w=+W.value,bf=+BF.value; if(w>0&&bf>=0) LM.value=(w*(1-bf/100)).toFixed(1); };
+  LM.oninput=()=>{ const w=+W.value,lm=+LM.value; if(w>0&&lm>=0&&lm<=w) BF.value=((1-lm/w)*100).toFixed(0); };
+  $('#ed-days').querySelectorAll('button').forEach(b=> b.onclick=()=>{ days=+b.dataset.d; $('#ed-days').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b)); sfx('blip'); });
+  $('#ed-cancel').onclick=()=>{ sfx('blip'); lu.classList.add('hidden'); };
+  $('#ed-save').onclick=()=>{
+    const w=clamp(+W.value||p.weight,30,300), h=clamp(+H.value||p.height,120,230);
+    const bf=clamp(+BF.value||m.bf,3,60), lm=clamp(+LM.value|| (w*(1-bf/100)),20,w);
+    S.profile.weight=w; S.profile.height=h; S.profile.days=clamp(days,3,6);
+    S.meta.bmi=+(w/((h/100)**2)).toFixed(1); S.meta.bf=Math.round(bf); S.meta.lean=Math.round(lm);
+    save(); sfx('confirm'); lu.classList.add('hidden'); render();
+    toast('LECTURA ACTUALIZADA','Nutrición y rotación recalculadas');
+  };
 }
 
 /* ---------- MISIÓN (con registro de peso + ascenso) ---------- */
 function viewMision(){
   if(S.ascend.unlocked){ return viewAscension(); }
-  const key=currentRoutineKey(), r=ROUTINES[key];
+  const key=currentRoutineKey(), r=routineFor(key);
+  const mainCd = onCooldown('main');
   const rows=r.ex.map((e,i)=>{
     const L=S.logs[e[0]]||{best:0,last:0};
     return `<li class="ex" data-i="${i}">
       <span class="chk">✓</span>
-      <div class="nm"><b>${e[0]}</b><span>${e[1]}</span></div>
+      <div class="nm"><b>${e[0]}</b><span>${e[1]} · descanso ${e[2]||'—'}</span></div>
       <div class="wlog">
         <input type="number" inputmode="decimal" min="0" step="0.5" data-ex="${e[0]}" placeholder="kg" value="${L.last||''}">
         <span class="u">kg</span>
@@ -495,23 +628,44 @@ function viewMision(){
       </div></li>`;
   }).join('');
   const sch=scheduleFor(S.profile.days), pos=S.rotation%sch.length;
+  const mainBtn = mainCd
+    ? `<button class="btn ghost" disabled>⏳ Disponible en <span class="cd-timer" data-until="${cdUntil('main')}">${fmtRemain(cdUntil('main')-Date.now())}</span></button>`
+    : `<button class="btn primary" id="finish">Completar misión</button>`;
+
+  const sideCards = SIDE_QUESTS.map(q=>{
+    const cd=onCooldown(q.id);
+    const gtxt=Object.entries(q.gain).map(([k,v])=>`+${STAT_META[k][0]}`).join(' · ');
+    const btn = cd
+      ? `<button class="btn ghost" disabled style="flex:none;padding:9px 14px">⏳ <span class="cd-timer" data-until="${cdUntil(q.id)}">${fmtRemain(cdUntil(q.id)-Date.now())}</span></button>`
+      : `<button class="btn primary side-go" data-id="${q.id}" style="flex:none;padding:9px 16px">Completar</button>`;
+    return `<div class="side ${cd?'done':''}">
+      <div class="side-h"><span class="side-ic">${q.icon}</span>
+        <div><b>${q.name}</b><span>${q.focus}</span></div></div>
+      <p class="side-desc">${q.desc}</p>
+      <div class="side-foot"><span class="side-rew">+${q.xp} EXP · ${gtxt}</span>${btn}</div>
+    </div>`;
+  }).join('');
+
   $('#view').innerHTML=`
     <div class="panel">
       <span class="quest-tag">MISIÓN DIARIA · OBLIGATORIA</span>
       <div class="quest-title">${r.name}</div><div class="quest-sub">${r.focus}</div>
       <ul class="ex-list">${rows}</ul>
       <div class="reward"><span>Recompensa: <b>~${90+r.ex.length*10} EXP</b></span><span>Récord superado = <b>bono de stats</b></span></div>
-      <div class="btn-row"><button class="btn primary" id="finish">Completar misión</button></div>
+      <div class="btn-row">${mainBtn}</div>
       <p class="sys-text dim" style="text-align:left;font-size:13px;margin-top:12px">
-        Anota el peso de tu serie principal. Si superas tu récord, el Sistema premia la sobrecarga progresiva. Marca cada ejercicio al terminar.</p>
+        ${mainCd? 'Ya completaste tu misión principal. Vuelve cuando termine el enfriamiento para no sobreentrenar.' : 'Anota el peso de tu serie principal. Si superas tu récord, el Sistema premia la sobrecarga progresiva. Marca cada ejercicio al terminar.'}</p>
     </div>
+    <div class="panel"><div class="panel-h">Side quests <small style="color:var(--dim);letter-spacing:.04em">· recompensa menor</small></div>
+      <div class="side-grid">${sideCards}</div></div>
     <div class="panel"><div class="panel-h">Rotación de la semana</div>
       <div class="rot-row">
         ${sch.map((d,i)=>`<span class="rot-chip${i===pos?' on':''}">${d.slice(0,4).toUpperCase()}</span>`).join('')}
       </div></div>`;
+
   document.querySelectorAll('.ex').forEach(li=> li.onclick=(ev)=>{ if(ev.target.tagName==='INPUT') return; li.classList.toggle('done'); sfx('blip'); });
   const fin=$('#finish');
-  fin.onclick=()=>{
+  if(fin) fin.onclick=()=>{
     const all=[...document.querySelectorAll('.ex')];
     const done=all.filter(x=>x.classList.contains('done')).length;
     if(done<Math.ceil(all.length*0.6)){ flash($('#view')); fin.textContent=`Completa al menos ${Math.ceil(all.length*0.6)} ejercicios`; setTimeout(()=>fin.textContent='Completar misión',1600); return; }
@@ -519,6 +673,11 @@ function viewMision(){
     const res=completeQuest(weights);
     renderHead(); showRewards(res);
   };
+  document.querySelectorAll('.side-go').forEach(b=> b.onclick=()=>{
+    const res=completeSide(b.dataset.id);
+    renderHead(); showRewards(res);
+  });
+  startCdTicker();
 }
 
 function viewAscension(){
@@ -553,28 +712,57 @@ function viewAscension(){
 /* ---------- NUTRICIÓN ---------- */
 function viewNutricion(){
   const n=calcNutrition(S.profile);
-  const goalTxt={muscle:'Superávit para ganar músculo',fat:'Déficit para perder grasa',strength:'Ligero superávit para fuerza',recomp:'Mantenimiento para recomposición'}[S.profile.goal];
-  const pK=n.protein*4,fK=n.fat*9,cK=n.carbs*4,tot=pK+fK+cK||1, meals=mealPlan(n);
+  const pK=n.protein*4,fK=n.fat*9,cK=n.carbs*4,tot=pK+fK+cK||1, meals=mealPlan(n,S.profile);
+  const deltaTxt = n.delta>0? `+${n.delta} kcal sobre tu gasto` : n.delta<0? `${n.delta} kcal bajo tu gasto` : 'igual a tu gasto';
   $('#view').innerHTML=`
-    <div class="panel"><div class="panel-h">Plan energético</div>
+    <div class="panel"><div class="panel-h">Plan energético · ${n.label}</div>
       <div class="kpi-row"><div class="kpi"><div class="n">${n.kcal}</div><div class="l">kcal objetivo</div></div>
         <div class="kpi"><div class="n">${n.tdee}</div><div class="l">Gasto (TDEE)</div></div></div>
-      <p class="sys-text dim" style="text-align:left;font-size:13px;margin-top:4px">${goalTxt} · BMR ${n.bmr} kcal</p></div>
+      <p class="sys-text dim" style="text-align:left;font-size:13px;margin-top:4px"><b style="color:var(--cyan)">${n.tag}</b> · ${deltaTxt} · BMR ${n.bmr} kcal</p>
+      <p class="sys-text dim" style="text-align:left;font-size:13px;margin-top:6px">${n.note}</p></div>
     <div class="panel"><div class="panel-h">Macronutrientes diarios</div>
       <div class="macro"><span class="mlab">Proteína</span><div class="bar"><i style="width:${pK/tot*100}%;background:linear-gradient(90deg,#ff7a59,#ff4d6d)"></i></div><span class="mg">${n.protein} g</span></div>
       <div class="macro"><span class="mlab">Carbos</span><div class="bar"><i style="width:${cK/tot*100}%;background:linear-gradient(90deg,#43e08a,#4cc9ff)"></i></div><span class="mg">${n.carbs} g</span></div>
-      <div class="macro"><span class="mlab">Grasas</span><div class="bar"><i style="width:${fK/tot*100}%;background:linear-gradient(90deg,#ffd166,#ff8a3d)"></i></div><span class="mg">${n.fat} g</span></div></div>
+      <div class="macro"><span class="mlab">Grasas</span><div class="bar"><i style="width:${fK/tot*100}%;background:linear-gradient(90deg,#ffd166,#ff8a3d)"></i></div><span class="mg">${n.fat} g</span></div>
+      <p class="sys-text dim" style="text-align:left;font-size:12px;margin-top:8px">Proteína ${n.protPerKg} g/kg · Grasa ${n.fatPerKg} g/kg · Carbos = resto de la energía. Calculado para ${S.profile.weight} kg y ${S.profile.days} días/semana.</p></div>
     <div class="panel"><div class="panel-h">Ejemplo de día (${meals.length} comidas)</div>
       ${meals.map(m=>`<div class="meal"><b>${m.t}</b><p>${m.d}</p></div>`).join('')}</div>
-    <div class="callout"><b>Nota:</b> objetivos orientativos calculados desde tu peso, altura, edad y actividad. Ajusta según cómo evolucione tu peso semana a semana. Para condiciones médicas, consulta a un profesional de salud.</div>`;
+    <div class="callout"><b>Nota:</b> objetivos orientativos calculados desde tu peso, altura, edad, sexo y actividad. Ajusta según evolucione tu peso semana a semana: si no avanzas hacia tu objetivo en 2-3 semanas, mueve ±150-200 kcal. Para condiciones médicas, consulta a un profesional de salud.</div>`;
 }
-function mealPlan(n){
-  const pPer=round(n.protein/4);
+function mealPlan(n,p){
+  const pPer=round(n.protein/4);        // proteína por comida (4 comidas)
+  const eggs=clamp(round(pPer/14),2,3);
+  const goal=p.goal;
+  if(goal==='fat'){
+    return [
+      {t:'Desayuno',d:`${eggs} huevos + claras y avena con fruta. Alto en proteína (~${pPer} g) y saciante para empezar el déficit con energía.`},
+      {t:'Almuerzo',d:`Pechuga de pollo o pescado blanco + abundante verdura + porción medida de arroz/papa. Mucho volumen vegetal para saciedad.`},
+      {t:'Snack',d:`Yogur griego natural o requesón con fruta. ~${pPer} g de proteína entre comidas para no pasar hambre.`},
+      {t:'Cena',d:`Proteína magra + ensalada grande con poca grasa añadida. Carbohidrato bajo de noche; prioriza proteína y fibra.`}
+    ];
+  }
+  if(goal==='strength'){
+    return [
+      {t:'Desayuno',d:`Avena, ${eggs} huevos y fruta. Energía densa para entrenar pesado (~${pPer} g de proteína).`},
+      {t:'Pre-entreno',d:`Arroz o pasta + carne magra 1,5-2 h antes. Carbohidratos para mover cargas máximas con potencia.`},
+      {t:'Post-entreno',d:`Batido de proteína + plátano o arroz. Repone glucógeno y aporta ~${pPer} g de proteína tras el esfuerzo.`},
+      {t:'Cena',d:`Carne roja magra o salmón + patata + verduras. Grasas buenas para apoyo hormonal y fuerza.`}
+    ];
+  }
+  if(goal==='recomp'){
+    return [
+      {t:'Desayuno',d:`${eggs} huevos + avena y fruta. Proteína alta (~${pPer} g) con carbohidrato moderado.`},
+      {t:'Almuerzo',d:`Proteína magra + arroz integral/quinoa + verduras. Plato equilibrado, porciones medidas.`},
+      {t:'Pre/Post-entreno',d:`Yogur griego o batido con fruta alrededor del entrenamiento (~${pPer} g de proteína).`},
+      {t:'Cena',d:`Pescado o pollo + ensalada + grasas buenas (palta, aceite de oliva). Cierra el día equilibrado.`}
+    ];
+  }
+  // muscle
   return [
-    {t:'Desayuno',d:`Avena con leche, ${clamp(round(pPer/14),2,3)} huevos y fruta. Aprox. ${pPer} g de proteína para arrancar el día.`},
-    {t:'Almuerzo',d:`Proteína magra (pollo, pavo o legumbres) + arroz/papa + verduras. Plato principal de carbohidratos y ~${pPer} g de proteína.`},
-    {t:'Pre/Post-entreno',d:`Yogur griego o batido de proteína con plátano. Recupera y aporta ~${pPer} g de proteína alrededor de la misión.`},
-    {t:'Cena',d:`Pescado o carne magra + ensalada + grasas buenas (palta, aceite de oliva, frutos secos). Cierra las grasas del día.`}
+    {t:'Desayuno',d:`Avena con leche, ${eggs} huevos y fruta + mantequilla de maní. Carbohidrato y ~${pPer} g de proteína para crecer.`},
+    {t:'Almuerzo',d:`Carne magra o pollo + arroz/pasta generoso + verduras. Plato grande de carbohidratos para el superávit.`},
+    {t:'Pre/Post-entreno',d:`Batido de proteína con plátano y avena. ~${pPer} g de proteína y energía alrededor de la misión.`},
+    {t:'Cena',d:`Salmón o carne + patata/arroz + verduras + grasas buenas. Otra comida completa para sumar calorías.`}
   ];
 }
 
@@ -585,7 +773,7 @@ function weeksToMax(){
   const CAP = statCap();
   const max=()=>['STR','AGI','VIT','INT'].every(k=>st[k]>=CAP);
   while(!max() && wk<800){
-    for(const key of sch){ const r=ROUTINES[key];
+    for(const key of sch){ const r={gain:DAY_GAIN[key]};
       for(const k in r.gain){ let g=gainStep(st[k], r.gain[k]); if(focus.includes(k)) g*=CLASS_GAIN_MULT; st[k]=Math.min(CAP, st[k]+g); }
       const lo=["STR","AGI","VIT","INT"].reduce((a,b)=>st[a]<st[b]?a:b); st[lo]=Math.min(CAP, st[lo]+0.18);
     } wk++;
@@ -634,7 +822,7 @@ function showRewards(res){
   if(res.prs>0) sfx('pr'); else sfx('complete');
   const gtxt=Object.entries(res.gains).filter(([,v])=>v>=0.05).map(([k,v])=>`+${v.toFixed(1)} ${k}`).join('  ');
   const prTxt=res.prs>0?` · 🏆 ${res.prs} récord${res.prs>1?'s':''}`:'';
-  toast('MISIÓN COMPLETADA', `+${res.xpGain} EXP · ${gtxt}${prTxt}`);
+  toast(res.side? 'SIDE QUEST COMPLETADA' : 'MISIÓN COMPLETADA', `+${res.xpGain} EXP · ${gtxt}${prTxt}`);
 
   const steps=[];
   if(res.levels>0) steps.push(done=>{ sfx('levelup'); levelUpOverlay(res, done); });
@@ -644,11 +832,25 @@ function showRewards(res){
   const finalize=()=>{
     renderHead();
     if(res.justUnlocked){ tab='mision'; renderTabs(); render(); toast('QUEST DE ASCENSO','La Trinidad de Hierro te espera ⚔'); }
+    else if(res.side){ render(); }                 // side quest: quedarse en Misión (muestra cooldown)
     else { if(tab==='mision'){ tab='estado'; renderTabs(); } render(); }
   };
   if(!steps.length){ finalize(); return; }
   let i=0; const run=()=>{ if(i>=steps.length) return finalize(); steps[i++](run); };
   setTimeout(run, 520);
+}
+/* cuenta regresiva en vivo de los cooldowns */
+let cdInterval=null;
+function startCdTicker(){
+  if(cdInterval) return;
+  cdInterval=setInterval(()=>{
+    const timers=document.querySelectorAll('.cd-timer');
+    if(!timers.length){ clearInterval(cdInterval); cdInterval=null; return; }
+    let expired=false;
+    timers.forEach(t=>{ const rem=(+t.dataset.until)-Date.now();
+      if(rem<=0) expired=true; else t.textContent=fmtRemain(rem); });
+    if(expired && tab==='mision') render();
+  },1000);
 }
 function toast(tt,ts){ const el=$('#toast');
   el.innerHTML=`<div class="toast-card"><span class="ic">▲</span><div><div class="tt">${tt}</div><div class="ts">${ts}</div></div></div>`;
