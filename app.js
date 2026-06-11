@@ -30,7 +30,8 @@ function defaults(s){
   s.ascend ||= {unlocked:false, stage:0, done:false};
   if(s.class === undefined) s.class = null;        // clase elegida (nivel 10)
   if(!s.initial) s.initial = {...s.stats};
-  ['STR','AGI','VIT','INT'].forEach(k=> s.stats[k]=clamp(s.stats[k],0,100));
+  const cap = (s.ascend && s.ascend.done) ? 200 : 100;
+  ['STR','AGI','VIT','INT'].forEach(k=> s.stats[k]=clamp(s.stats[k],0,cap));
   // si ya pasó el nivel 10 y nunca eligió clase, queda pendiente de elegir
   s.classPending = (s.level>=10 && !s.class);
   refreshAscend(s);
@@ -102,10 +103,17 @@ function calcStats(p){
   return { STR:f(rawSTR), AGI:f(rawAGI), VIT:f(rawVIT), INT:f(rawINT),
            bmi:+bmi.toFixed(1), bf:round(bf), lean:round(lean) };
 }
-// nivel inicial según experiencia + frecuencia (tope 9: la clase se elige al llegar a 10)
-function startLevel(p){ return clamp(1 + [0,3,6][p.exp] + (p.days-3), 1, 9); }
+// nivel inicial según experiencia previa y frecuencia.
+// Principiante arranca bajo; intermedio ya viene con recorrido; avanzado parte como veterano.
+function startLevel(p){
+  const base = [1,10,20][p.exp];
+  const dayB = (p.days-3) * [1,2,3][p.exp];
+  return clamp(base + dayB, 1, 40);
+}
 
-const sv = (k)=> Math.min(100, Math.round(S.stats[k]));   // valor mostrado
+// tope de estadísticas: 100 normal, 200 tras ascender a Monarca
+function statCap(){ return (S && S.ascend && S.ascend.done) ? 200 : 100; }
+const sv = (k)=> Math.min(statCap(), Math.round(S.stats[k]));   // valor mostrado
 function classOf(st){
   if(S && S.class) return S.class.name;                   // clase elegida
   const e=[['STR','Berserker'],['VIT','Guardián'],['AGI','Asesino'],['INT','Estratega']];
@@ -201,7 +209,7 @@ function currentRoutineKey(){
 ===================================================================== */
 const STEP = 0.85;
 function gainStep(stat, importance){
-  return STEP * importance * (1 - 0.45*(stat/100));
+  return STEP * importance * (1 - 0.45*(stat/statCap()));
 }
 function xpForNext(level){ return Math.floor(100*Math.pow(1.12, level-1)); }
 
@@ -233,7 +241,7 @@ function completeQuest(weights){
   for(const k in r.gain) gains[k] += gainStep(S.stats[k], r.gain[k]);
   // bono de sobrecarga progresiva (récords) → al stat primario del día
   const prim = Object.keys(r.gain)[0];
-  gains[prim] += prs * 0.45 * (1 - 0.45*(S.stats[prim]/100));
+  gains[prim] += prs * 0.45 * (1 - 0.45*(S.stats[prim]/statCap()));
   // racha
   if(S.streak>=3) gains[prim] += 0.2;
   // el eslabón más débil mejora un poco (auto-balance, realista)
@@ -242,7 +250,8 @@ function completeQuest(weights){
   // pasiva de clase: +15% a las ganancias en los stats foco
   if(S.class) S.class.focus.forEach(k=> gains[k] *= CLASS_GAIN_MULT);
 
-  for(const k in gains) S.stats[k] = clamp(S.stats[k]+gains[k], 0, 100);
+  const CAP = statCap();
+  for(const k in gains) S.stats[k] = clamp(S.stats[k]+gains[k], 0, CAP);
 
   // XP
   const xpGain = 90 + r.ex.length*10 + S.streak*4 + prs*25;
@@ -264,7 +273,7 @@ function completeQuest(weights){
   while(S.xp >= xpForNext(S.level)){
     S.xp -= xpForNext(S.level); S.level++; levels++;
     const order=['STR','AGI','VIT','INT'].sort((a,b)=>S.stats[a]-S.stats[b]);
-    [order[0],order[1]].forEach(k=>{ const g=Math.min(0.4,100-S.stats[k]); S.stats[k]+=g; lvGains[k]+=g; });
+    [order[0],order[1]].forEach(k=>{ const g=Math.min(0.4,CAP-S.stats[k]); S.stats[k]+=g; lvGains[k]+=g; });
   }
   // ¿alcanzó el nivel 10 y aún no eligió clase?
   const classUnlocked = (prevLevel<10 && S.level>=10 && !S.class);
@@ -374,12 +383,13 @@ function finishOnboard(){
     height:+draft.height, weight:+draft.weight, exp:+draft.exp||0, days:+draft.days||3,
     sleep:+draft.sleep||7, goal:draft.goal||'muscle' };
   const st=calcStats(p);
+  const lvl=startLevel(p);
   S={ profile:p, stats:{STR:st.STR,AGI:st.AGI,VIT:st.VIT,INT:st.INT},
       initial:{STR:st.STR,AGI:st.AGI,VIT:st.VIT,INT:st.INT},
       meta:{bmi:st.bmi,bf:st.bf,lean:st.lean},
-      level:startLevel(p), xp:0, rotation:0, streak:0, totalWorkouts:0, lastDate:null,
+      level:lvl, xp:0, rotation:0, streak:0, totalWorkouts:0, lastDate:null,
       history:[], logs:{}, settings:{sound:Sound.on}, ascend:{unlocked:false,stage:0,done:false},
-      class:null, classPending:false, created:today() };
+      class:null, classPending:(lvl>=10), created:today() };
   save(); runAwaken();
 }
 
@@ -423,10 +433,11 @@ function render(reveal=false){
 const STAT_META={STR:['Fuerza','Empuje · carga · potencia'],AGI:['Agilidad','Velocidad · movilidad'],
   VIT:['Vitalidad','Resistencia · recuperación'],INT:['Inteligencia','Constancia · técnica']};
 function statBar(k,reveal){
-  const cur=sv(k), ini=Math.round(S.initial[k]), gain=cur-ini, finalPct=clamp(cur,3,100);
+  const cap=statCap(), cur=sv(k), ini=Math.round(S.initial[k]), gain=cur-ini;
+  const finalPct=clamp(cur/cap*100,3,100);
   return `<div class="stat" data-k="${k}">
     <div class="top"><div class="lab">${STAT_META[k][0]} <small>· ${STAT_META[k][1]}</small></div>
-      <div class="val">${cur}<small style="color:var(--dim);font-size:12px"> / 100</small>${gain>0?`<em>+${gain}</em>`:''}</div></div>
+      <div class="val">${cur}<small style="color:var(--dim);font-size:12px"> / ${cap}</small>${gain>0?`<em>+${gain}</em>`:''}</div></div>
     <div class="bar"><i data-final="${finalPct}" style="width:${reveal?0:finalPct}%"></i></div></div>`;
 }
 function animateBars(){ setTimeout(()=>document.querySelectorAll('.stat .bar > i').forEach(i=>{ if(i.dataset.final) i.style.width=i.dataset.final+'%'; }),60); }
@@ -453,7 +464,7 @@ function viewEstado(reveal){
                 : `<span class="cl-v dim">Sin clase · se elige en Lv. 10</span>` }
       </div>
     </div>
-    <div class="panel"><div class="panel-h">Estadísticas <small style="color:var(--dim);letter-spacing:.04em">· máx 100</small></div>
+    <div class="panel"><div class="panel-h">Estadísticas <small style="color:var(--dim);letter-spacing:.04em">· máx ${statCap()}</small></div>
       <div class="stats">${['STR','VIT','AGI','INT'].map(k=>statBar(k,reveal)).join('')}</div></div>
     <div class="panel"><div class="panel-h">Lectura física</div>
       <div class="kpi-row">
@@ -571,37 +582,50 @@ function mealPlan(n){
 function weeksToMax(){
   const sch=scheduleFor(S.profile.days); let st={...S.stats}, wk=0;
   const focus = S.class? S.class.focus : [];
-  const max=()=>['STR','AGI','VIT','INT'].every(k=>st[k]>=100);
+  const CAP = statCap();
+  const max=()=>['STR','AGI','VIT','INT'].every(k=>st[k]>=CAP);
   while(!max() && wk<800){
     for(const key of sch){ const r=ROUTINES[key];
-      for(const k in r.gain){ let g=gainStep(st[k], r.gain[k]); if(focus.includes(k)) g*=CLASS_GAIN_MULT; st[k]=Math.min(100, st[k]+g); }
-      const lo=["STR","AGI","VIT","INT"].reduce((a,b)=>st[a]<st[b]?a:b); st[lo]=Math.min(100, st[lo]+0.18);
+      for(const k in r.gain){ let g=gainStep(st[k], r.gain[k]); if(focus.includes(k)) g*=CLASS_GAIN_MULT; st[k]=Math.min(CAP, st[k]+g); }
+      const lo=["STR","AGI","VIT","INT"].reduce((a,b)=>st[a]<st[b]?a:b); st[lo]=Math.min(CAP, st[lo]+0.18);
     } wk++;
   } return wk;
 }
 function viewMetas(){
-  const stats=['STR','VIT','AGI','INT'];
-  const rows=stats.map(k=>{ const cur=sv(k), pct=clamp(cur,1,100);
-    return `<div class="goal"><div class="gt"><b>${STAT_META[k][0]}</b><span>${cur} / 100</span></div><div class="bar"><i style="width:${pct}%"></i></div></div>`; }).join('');
-  const avg=round(stats.reduce((a,k)=>a+sv(k),0)/4);
+  const stats=['STR','VIT','AGI','INT'], cap=statCap();
+  const rows=stats.map(k=>{ const cur=sv(k), pct=clamp(cur/cap*100,1,100);
+    return `<div class="goal"><div class="gt"><b>${STAT_META[k][0]}</b><span>${cur} / ${cap}</span></div><div class="bar"><i style="width:${pct}%"></i></div></div>`; }).join('');
+  const avg=round(stats.reduce((a,k)=>a+sv(k)/cap*100,0)/4);
+  const allMax = stats.every(k=>sv(k)>=cap);
   const wk=weeksToMax(), months=(wk/4.345).toFixed(1);
   const date=new Date(Date.now()+wk*7*86400000).toLocaleDateString('es',{month:'long',year:'numeric'});
-  const proj = S.ascend.done? `<b style="color:var(--gold)">Ascenso completado.</b> Eres el Monarca de la Trinidad de Hierro.`
-    : avg>=100? `<b style="color:var(--gold)">¡Listo para ascender!</b> Enfrenta la Trinidad de Hierro en Misión.`
-    : `A tu ritmo (${S.profile.days} misiones/semana) alcanzas 100 en todo en <b style="color:var(--cyan)">~${months} meses</b> (aprox. ${date}). El tramo final es el más duro: las ganancias se frenan cerca del máximo, como en la realidad.`;
+  let proj;
+  if(S.ascend.done){
+    proj = allMax
+      ? `<b style="color:var(--gold)">Has alcanzado el techo absoluto:</b> 200 en todas tus estadísticas. Eres una leyenda viviente.`
+      : `Como Monarca, tu techo es ahora <b style="color:var(--gold)">200</b>. A tu ritmo llegas a 200 en todo en <b style="color:var(--cyan)">~${months} meses</b> (aprox. ${date}). El territorio del Monarca es el más exigente.`;
+  } else if(avg>=100){
+    proj = `<b style="color:var(--gold)">¡Listo para ascender!</b> Enfrenta la Trinidad de Hierro en Misión y rompe el límite de 100.`;
+  } else {
+    proj = `A tu ritmo (${S.profile.days} misiones/semana) alcanzas 100 en todo en <b style="color:var(--cyan)">~${months} meses</b> (aprox. ${date}). El tramo final es el más duro: las ganancias se frenan cerca del máximo, como en la realidad.`;
+  }
   // top de pesos registrados
   const top=Object.entries(S.logs).sort((a,b)=>b[1].best-a[1].best).slice(0,5);
   const lifts= top.length? top.map(([ex,L])=>`<div class="milestone"><span class="dot" style="background:var(--gold);border-color:var(--gold)"></span><div class="mtxt"><b>${ex}</b><span>Récord ${L.best} kg</span></div></div>`).join('')
     : `<p class="sys-text dim" style="text-align:left;font-size:14px">Aún sin registros. Anota tus pesos en Misión y verás tus récords aquí.</p>`;
+  const finalCallout = S.ascend.done
+    ? `<div class="callout" style="margin-top:6px;border-color:var(--gold);background:rgba(255,209,102,.08)">
+        <b style="color:var(--gold)">Techo de Monarca:</b> al ascender, el límite de estadísticas se elevó de 100 a <b>200</b>. El ciclo de la Trinidad de Hierro no termina nunca.</div>`
+    : `<div class="callout" style="margin-top:6px;border-color:var(--purple);background:rgba(157,107,255,.08)">
+        <b style="color:var(--purple)">Ascenso final:</b> al llegar a 100 en Fuerza, Agilidad, Vitalidad e Inteligencia se desbloquea
+        <b>«Monarca de la Trinidad de Hierro»</b> y el límite sube a 200: ${ASCENSION.creed}</div>`;
   $('#view').innerHTML=`
-    <div class="panel"><div class="panel-h">Objetivo: 100 en todo</div>
+    <div class="panel"><div class="panel-h">Objetivo: ${cap} en todo</div>
       <div class="lvl-row"><b>${avg}%</b><span>media de stats</span></div>
       <div class="bar"><i style="width:${avg}%;background:linear-gradient(90deg,var(--purple),var(--cyan))"></i></div>
       <p class="sys-text dim" style="text-align:left;font-size:13px;margin-top:10px">${proj}</p></div>
-    <div class="panel"><div class="panel-h">Camino al Monarca</div>${rows}
-      <div class="callout" style="margin-top:6px;border-color:var(--purple);background:rgba(157,107,255,.08)">
-        <b style="color:var(--purple)">Ascenso final:</b> al llegar a 100 en Fuerza, Agilidad, Vitalidad e Inteligencia se desbloquea
-        <b>«Monarca de la Trinidad de Hierro»</b>: ${ASCENSION.creed}</div></div>
+    <div class="panel"><div class="panel-h">${S.ascend.done?'Camino al techo (200)':'Camino al Monarca'}</div>${rows}
+      ${finalCallout}</div>
     <div class="panel"><div class="panel-h">Tus récords de peso</div>${lifts}</div>`;
 }
 
@@ -689,6 +713,7 @@ function ascendOverlay(){
   lu.innerHTML=`<div class="lu ascend"><div class="k">ASCENSO COMPLETO</div>
     <div class="big">Monarca de la<br>Trinidad de Hierro</div>
     <div class="gains" style="color:var(--cyan-bright);font-style:italic;max-width:320px;margin:10px auto 0">${ASCENSION.creed}</div>
+    <div class="gains" style="color:var(--gold);margin-top:12px;font-weight:700">⬆ Límite de estadísticas: 100 → 200</div>
     <div style="margin-top:20px"><button class="btn primary" id="lu-ok" style="padding:11px 30px">Reclamar el título</button></div></div>`;
   $('#lu-ok').onclick=()=>{ sfx('confirm'); lu.classList.add('hidden'); tab='estado'; renderTabs(); render(); };
 }

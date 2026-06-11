@@ -2,7 +2,7 @@
    Estrategia "network-first": si hay internet, sirve siempre la última
    versión y la guarda en cache; sin internet, cae al cache (offline).
    Esto evita quedarse pegado en una versión vieja tras un redeploy. */
-const CACHE = 'sistema-v6';
+const CACHE = 'sistema-v7';
 const ASSETS = [
   './','./index.html','./app.js','./manifest.json',
   './icons/icon-192.png','./icons/icon-512.png','./icons/icon-maskable-512.png'

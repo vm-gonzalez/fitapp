@@ -1,6 +1,14 @@
 SISTEMA — PWA estilo Solo Leveling (rutinas PPL como misiones)
 ==============================================================
 
+NOVEDADES v7
+  · Al ascender a "Monarca de la Trinidad de Hierro", el limite de
+    estadisticas sube de 100 a 200 (barras, metas y crecimiento se
+    reajustan; el ritmo se reescala para que el tramo 100-200 sea exigente).
+  · Niveles iniciales reescalados por experiencia previa:
+    principiante ~1-4, intermedio ~10-16, avanzado ~20-29.
+    Quien arranca en nivel 10+ elige su clase ya en el despertar.
+
 NOVEDADES v6
   · Animacion y notificacion al SUBIR DE RANGO (E->D->C...), con sonido,
     destello y pulso en el distintivo de rango.
